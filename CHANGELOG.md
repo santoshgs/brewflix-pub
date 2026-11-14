@@ -9,13 +9,19 @@ commits (`backup: YYYY-MM-DD`) only update `backups/` and aren't listed.
 ### Don't let a bad Untappd sign-in secret fail the backup
 The "Restore Untappd session" step died with `base64: invalid input` when the
 `UNTAPPD_STORAGE_STATE` secret wasn't valid base64, which stopped the whole run
-before anything was backed up. The step now accepts base64 or raw JSON, checks
-the result is valid JSON, and otherwise logs a warning and carries on without
-the saved sign-in (the RSS feed still covers new check-ins). The browser
+before anything was backed up. The step (now `scripts/restore_untappd_state.py`, with tests) accepts base64,
+raw JSON or base64 applied twice, checks
+the result is valid JSON, and otherwise logs a warning (with the secret's length
+and kind, never its content) and carries on without the saved sign-in (the RSS feed still covers new check-ins). The browser
 launcher also ignores a saved sign-in file that isn't valid JSON instead of
 crashing the Untappd scrape, which is what a secret that decodes to something
 other than JSON caused. The save script also encodes the secret in a way that
 works on macOS as well as Linux.
+
+A browser sign-in file collects hundreds of ad-tracker cookies and storage
+entries (over 100 KB), more than GitHub's 48 KB secret limit allows. The new
+`scripts/slim_untappd_state.py` keeps only the untappd.com cookies (about 8 KB)
+and the save script uses it, so the secret now fits.
 
 ## 2026-11-13
 

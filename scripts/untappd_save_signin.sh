@@ -22,12 +22,12 @@ if [ ! -f "$state" ]; then
   echo "No saved Untappd sign-in to store (run without --no-login to log in)."
   exit 1
 fi
-if command -v gh >/dev/null && base64 -w0 "$state" | gh secret set UNTAPPD_STORAGE_STATE 2>/dev/null; then
+if command -v gh >/dev/null && { base64 < "$state" | tr -d '\n'; } | gh secret set UNTAPPD_STORAGE_STATE 2>/dev/null; then
   echo "Saved your Untappd sign-in as the UNTAPPD_STORAGE_STATE secret."
 else
   echo "This Codespace isn't allowed to set repository secrets."
   echo "Create the secret yourself: Settings → Secrets and variables → Actions → New repository secret,"
   echo "named UNTAPPD_STORAGE_STATE, with the text printed by:"
-  echo "  base64 -w0 $state; echo"
+  echo "  base64 < $state | tr -d '\n'; echo"
   exit 1
 fi

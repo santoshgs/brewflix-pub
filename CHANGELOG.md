@@ -4,6 +4,19 @@ Every commit to Brewflix gets its own entry here, newest first, added in the
 same commit as the change. In your own copy, the backup job's daily data
 commits (`backup: YYYY-MM-DD`) only update `backups/` and aren't listed.
 
+## 2026-11-14
+
+### Don't let a bad Untappd sign-in secret fail the backup
+The "Restore Untappd session" step died with `base64: invalid input` when the
+`UNTAPPD_STORAGE_STATE` secret wasn't valid base64, which stopped the whole run
+before anything was backed up. The step now accepts base64 or raw JSON, checks
+the result is valid JSON, and otherwise logs a warning and carries on without
+the saved sign-in (the RSS feed still covers new check-ins). The browser
+launcher also ignores a saved sign-in file that isn't valid JSON instead of
+crashing the Untappd scrape, which is what a secret that decodes to something
+other than JSON caused. The save script also encodes the secret in a way that
+works on macOS as well as Linux.
+
 ## 2026-11-13
 
 ### Catch every Untappd check-in through the RSS feed

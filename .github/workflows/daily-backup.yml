@@ -40,7 +40,17 @@ jobs:
         if: env.UNTAPPD_STORAGE_STATE != ''
         run: |
           mkdir -p .secrets
-          echo "$UNTAPPD_STORAGE_STATE" | base64 -d > .secrets/untappd_state.json
+          out=.secrets/untappd_state.json
+          valid() { python -c 'import json,sys; json.load(open(sys.argv[1]))' "$out" 2>/dev/null; }
+          # accept the secret as base64 (what the script stores) or as raw JSON
+          printf '%s' "$UNTAPPD_STORAGE_STATE" > "$out"
+          if ! valid; then
+            printf '%s' "$UNTAPPD_STORAGE_STATE" | tr -d ' \n\r' | base64 -d > "$out" 2>/dev/null || true
+          fi
+          if ! valid; then
+            : > "$out"; rm -f "$out" 2>/dev/null || true
+            echo "::warning::UNTAPPD_STORAGE_STATE is neither valid base64 nor JSON, so the saved sign-in is skipped (the RSS feed still works). Refresh it with scripts/untappd_save_signin.sh."
+          fi
 
       - name: Back up IMDb + Untappd + Foursquare
         id: scrape

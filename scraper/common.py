@@ -138,6 +138,18 @@ def to_float(v):
     return float(m.group()) if m else None
 
 
+def _usable_state(path: str | None) -> str | None:
+    """A saved sign-in file, only if it exists and holds valid JSON; a broken one is ignored, not fatal."""
+    if not path or not Path(path).exists():
+        return None
+    try:
+        json.loads(Path(path).read_text())
+        return path
+    except ValueError:
+        log("saved Untappd sign-in is not valid JSON; ignoring it (refresh it with scripts/untappd_save_signin.sh)")
+        return None
+
+
 def launch(p, headless: bool, storage_state: str | None = None):
     args = ["--disable-blink-features=AutomationControlled", "--disable-dev-shm-usage"]
     if not headless and sys.platform.startswith("linux"):
@@ -149,7 +161,7 @@ def launch(p, headless: bool, storage_state: str | None = None):
         viewport={"width": 1366, "height": 900},
         locale="en-US",
         extra_http_headers={"Accept-Language": "en-US,en;q=0.9"},
-        storage_state=storage_state if storage_state and Path(storage_state).exists() else None,
+        storage_state=_usable_state(storage_state),
     )
     ctx.add_init_script("Object.defineProperty(navigator,'webdriver',{get:()=>undefined})")
     return browser, ctx

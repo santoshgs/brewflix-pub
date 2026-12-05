@@ -82,6 +82,15 @@ GitHub Actions — daily                               Cloudflare
   Cloudflare R2 bucket as small WebP files with all metadata (EXIF, GPS)
   removed. The site shows your copy first and falls back to the original.
 
+### IMDb & AWS WAF on GitHub Actions
+
+IMDb protects public ratings pages with AWS WAF, which can return a blank **HTTP 202** JavaScript challenge page to stock headless Chromium on GitHub-hosted runners (`ubuntu-latest`). When that happens, Playwright never sees `.ipc-metadata-list-summary-item` and times out.
+
+To handle this in CI:
+- **Browser stealth (`patchright` + `xvfb-run`):** The workflow installs `patchright` with real Chrome (`channel="chrome"`) and runs `scraper/run_all.py --headful` inside a virtual display (`xvfb-run --auto-servernum`) instead of stock headless Chromium.
+- **Clean browser context (`scraper/common.py`):** `launch()` omits custom `User-Agent` and `navigator.webdriver` overrides that cause Client-Hints mismatches, and `is_challenge()` checks for HTTP 202 responses and AWS WAF markers (`awswaf`, `challenge.js`).
+- **Auto-reload wait (`scraper/imdb.py`):** `wait_for_ratings_or_challenge()` gives AWS WAF's background JS challenge up to 35 seconds to solve and reload into the ratings list before failing.
+
 ## Privacy and security
 
 Keep your own copy private once it holds check-ins: Untappd check-ins record

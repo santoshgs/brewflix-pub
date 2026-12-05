@@ -1,15 +1,15 @@
-"""Step 2: scrape public IMDb ratings with Playwright.
+"""Step 2: scrape public IMDb ratings with Playwright/Patchright.
 
-Data comes from two places, merged by title id (tt…):
+Data comes from two places, merged by title id (tt...):
   1. JSON: the page's __NEXT_DATA__ blob plus any GraphQL responses fired
      while paginating (richest source: ids, titles, years, types, ratings).
   2. DOM:  .ipc-metadata-list-summary-item cards (fallback, and the source
      of "Rated on <date>").
 
 Usage:
-  python scraper/imdb.py              # incremental: stop once known titles appear
-  python scraper/imdb.py --full       # walk every page
-  python scraper/imdb.py --headful    # visible browser (WAF / debugging)
+  python scraper/imdb.py          # incremental: stop once known titles appear
+  python scraper/imdb.py --full   # walk every page
+  python scraper/imdb.py --headful  # visible browser (WAF / debugging)
 """
 from __future__ import annotations
 
@@ -41,7 +41,7 @@ def _rating_from(d: dict):
     """Pull a user rating out of an edge/node dict, whatever IMDb calls it."""
     for k, v in d.items():
         kl = k.lower()
-        if "ratingssummary" in kl or kl == "aggregaterating":
+        if "ratingsummary" in kl or kl == "aggregaterating":
             continue
         if "userrating" in kl or kl in ("rating", "otheruserrating", "authorrating"):
             if isinstance(v, (int, float)):
@@ -163,7 +163,7 @@ def parse_cards(html: str) -> dict[str, dict]:
 
         meta = [s.get_text(" ", strip=True) for s in card.select(".dli-title-metadata-item, .cli-title-metadata-item")]
         for s in meta:
-            if re.fullmatch(r"\d{4}(–\d{0,4})?", s) and "year" not in rec:
+            if re.fullmatch(r"\d{4}(-\d{0,4})?", s) and "year" not in rec:
                 rec["year"] = int(s[:4])
             elif s in ("TV Series", "TV Mini Series", "TV Episode", "TV Movie", "Short", "Video", "Video Game", "TV Special", "Podcast Series"):
                 rec["title_type"] = s
@@ -340,7 +340,7 @@ def _find_paths(o, tid, path=""):
 
 
 def _at(o, path):
-    for part in re.findall(r"\.([^.\[]+)|\[(\d+)\]", path):
+    for part in re.findall(r"\.([^\.\[]+)|\[(\d+)\]", path):
         o = o[part[0]] if part[0] else o[int(part[1])]
     return o
 
@@ -384,7 +384,7 @@ def diagnose_missing(html: str, batch: dict, limit: int = 2, gql_raw=None):
                 log("IMDb diag card html (tail): " + re.sub(r"\s+", " ", str(card))[-1500:])
                 break
         for path in _find_paths(blob, tid)[:3]:
-            parts = re.findall(r"\.[^.\[]+|\[\d+\]", path)
+            parts = re.findall(r"\.[^\.\[]+|\[\d+\]", path)
             for up in (3, 2):  # show the enclosing objects a few levels up
                 ctx_path = "".join(parts[:-up]) if len(parts) > up else ""
                 try:
@@ -392,22 +392,50 @@ def diagnose_missing(html: str, batch: dict, limit: int = 2, gql_raw=None):
                 except Exception:
                     continue
                 log(f"IMDb diag json {ctx_path}: " + json.dumps(ctx)[:1200])
-        for url, body in gql_raw or []:
-            for path in _find_paths(body, tid)[:2]:
-                parts = re.findall(r"\.[^.\[]+|\[\d+\]", path)
-                ctx_path = "".join(parts[:-2]) if len(parts) > 2 else ""
-                try:
-                    ctx = _at(body, ctx_path)
-                except Exception:
-                    continue
-                op = re.search(r"operationName=([^&]+)", url)
-                log(f"IMDb diag graphql-json {op.group(1) if op else ''} {ctx_path}: " + json.dumps(ctx)[:2500])
+    for url, body in gql_raw or []:
+        for path in _find_paths(body, tid)[:2]:
+            parts = re.findall(r"\.[^\.\[]+|\[\d+\]", path)
+            ctx_path = "".join(parts[:-2]) if len(parts) > 2 else ""
+            try:
+                ctx = _at(body, ctx_path)
+            except Exception:
+                continue
+            op = re.search(r"operationName=([^&]+)", url)
+            log(f"IMDb diag graphql-json {op.group(1) if op else ''} {ctx_path}: " + json.dumps(ctx)[:2500])
 
 
 # ---------- runner ----------
 
+def wait_for_ratings_or_challenge(page, resp, headful: bool, wait_seconds: int = 35):
+    """Wait for ratings items to appear, allowing AWS WAF 202 JS challenges to auto-reload."""
+    deadline = time.time() + wait_seconds
+    while time.time() < deadline:
+        try:
+            if page.query_selector(".ipc-metadata-list-summary-item"):
+                return
+            if "private" in page.content().lower() and not is_challenge(page, resp):
+                raise RuntimeError("IMDb ratings list is private — make it public in IMDb account settings")
+        except RuntimeError:
+            raise
+        except Exception:
+            pass  # page is mid-navigation during AWS WAF reload
+        time.sleep(1.0)
+
+    if is_challenge(page, resp):
+        wait_for_human(page, "IMDb/AWS WAF challenge", headless=not headful)
+        page.wait_for_selector(".ipc-metadata-list-summary-item", timeout=30_000)
+        return
+
+    status = getattr(resp, "status", "unknown")
+    log(f"IMDb: timed out waiting for ratings (HTTP {status}, title={page.title()!r}, url={page.url})")
+    page.wait_for_selector(".ipc-metadata-list-summary-item", timeout=5_000)
+
+
 def run(full: bool = False, headful: bool = False, url: str | None = None, max_pages: int = 500) -> int:
-    from playwright.sync_api import sync_playwright
+    try:
+        from patchright.sync_api import sync_playwright
+    except ImportError:
+        from playwright.sync_api import sync_playwright
 
     store = Store(CFG["output_base"], "const_id", CFG["fields"], sort_by="date_rated")
     start = len(store)
@@ -430,12 +458,8 @@ def run(full: bool = False, headful: bool = False, url: str | None = None, max_p
         page = ctx.new_page()
         page.on("response", on_response)
         log(f"IMDb: opening {url}")
-        page.goto(url, wait_until="domcontentloaded", timeout=60_000)
-        if is_challenge(page):
-            wait_for_human(page, "IMDb/AWS WAF challenge", headless=not headful)
-        page.wait_for_selector(".ipc-metadata-list-summary-item", timeout=30_000)
-        if "private" in page.content().lower() and not page.query_selector(".ipc-metadata-list-summary-item"):
-            raise RuntimeError("IMDb ratings list is private — make it public in IMDb account settings")
+        resp = page.goto(url, wait_until="domcontentloaded", timeout=60_000)
+        wait_for_ratings_or_challenge(page, resp, headful=headful)
 
         settle(page)
         next_data = parse_next_data(page.content())
@@ -443,6 +467,7 @@ def run(full: bool = False, headful: bool = False, url: str | None = None, max_p
         while pages < max_pages:
             cards = parse_cards(page.content())
             batch = merge(cards, next_data, gql)
+
             def incomplete(k):
                 r = store.records.get(k)
                 return r is None or r.get("user_rating") is None or not r.get("date_rated")
@@ -479,7 +504,7 @@ def run(full: bool = False, headful: bool = False, url: str | None = None, max_p
 
     backfill_posters(store)
     store.save()
-    log(f"IMDb: done — {len(store)} titles total, {len(store) - start} new")
+    log(f"IMDb: done – {len(store)} titles total, {len(store) - start} new")
     return len(store) - start
 
 

@@ -99,6 +99,7 @@ class Store:
         tmp = self.base.with_suffix(".json.tmp")
         tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False))
         tmp.replace(self.base.with_suffix(".json"))
+
         extra = sorted({k for r in rows for k in r} - set(self.fields))
         with open(self.base.with_suffix(".csv"), "w", newline="", encoding="utf-8") as f:
             w = csv.DictWriter(f, fieldnames=self.fields + extra, extrasaction="ignore")
@@ -151,28 +152,41 @@ def _usable_state(path: str | None) -> str | None:
 
 
 def launch(p, headless: bool, storage_state: str | None = None):
-    args = ["--disable-blink-features=AutomationControlled", "--disable-dev-shm-usage"]
+    args = ["--disable-dev-shm-usage"]
     if not headless and sys.platform.startswith("linux"):
-        # remote desktops (Codespaces/VNC) have no GPU; software rendering avoids a blank window
+        # remote desktops / Xvfb have no GPU; software rendering avoids a blank window
         args += ["--disable-gpu", "--use-gl=swiftshader", "--window-size=1200,760"]
-    browser = p.chromium.launch(headless=headless, args=args)
+
+    launch_kwargs = {"headless": headless, "args": args}
+    if not headless:
+        try:
+            browser = p.chromium.launch(channel="chrome", **launch_kwargs)
+        except Exception:
+            browser = p.chromium.launch(**launch_kwargs)
+    else:
+        browser = p.chromium.launch(**launch_kwargs)
+
     ctx = browser.new_context(
-        user_agent=DESKTOP_UA,
         viewport={"width": 1366, "height": 900},
         locale="en-US",
-        extra_http_headers={"Accept-Language": "en-US,en;q=0.9"},
         storage_state=_usable_state(storage_state),
     )
-    ctx.add_init_script("Object.defineProperty(navigator,'webdriver',{get:()=>undefined})")
     return browser, ctx
 
 
-def is_challenge(page) -> bool:
+def is_challenge(page, resp=None) -> bool:
+    if resp is not None and getattr(resp, "status", None) == 202:
+        return True
     try:
         title = page.title().lower()
+        if any(s in title for s in ("just a moment", "attention required", "access denied")):
+            return True
+        html = page.content().lower()
+        if any(s in html for s in ("awswaf", "challenge.js", "gokuprops", "human verification")):
+            return True
     except Exception:
         return False
-    return any(s in title for s in ("just a moment", "attention required", "access denied"))
+    return False
 
 
 def wait_for_human(page, reason: str, headless: bool):
